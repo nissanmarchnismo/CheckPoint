@@ -1,9 +1,0 @@
-{
-  "name": "Patroli Satpam",
-  "short_name": "Patroli",
-  "start_url": "./index.html",
-  "display": "standalone",
-  "background_color": "#f8fafc",
-  "theme_color": "#1e3a8a",
-  "icons": []
-}
