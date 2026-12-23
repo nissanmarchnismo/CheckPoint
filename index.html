@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Patroli Satpam - Scan Check Point</title>
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#1e3a8a" />
+  <script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <style>
+    :root { --bg:#f8fafc; --card:#ffffff; --navy:#1e3a8a; --ok:#0a7a3e; --err:#b91c1c; --muted:#475569; --border:#e2e8f0; }
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 16px; background: var(--bg); color: #0f172a; }
+    .wrap { max-width: 540px; margin: 0 auto; }
+    .topbar { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:8px; }
+    .topbar h2 { margin:0; font-size:20px; color:var(--navy); }
+    .link-btn { font-size:13px; padding:8px 12px; border-radius:8px; background:#fff; border:1px solid var(--border); color:var(--navy); text-decoration:none; font-weight:600; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:12px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+    input[type="text"] { width:100%; padding:11px 12px; border:1px solid #cbd5e1; border-radius:8px; font-size:15px; box-sizing:border-box; margin-bottom:10px; }
+    button { padding:10px 14px; border-radius:8px; border:1px solid #cbd5e1; background:#fff; cursor:pointer; font-weight:600; font-size:14px; }
+    button.primary { background:var(--navy); color:#fff; border-color:var(--navy); }
+    .row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+    .meta { font-size:14px; color:var(--muted); margin-bottom:10px; line-height:1.5; }
+    .ok { color:var(--ok); font-weight:600; }
+    .err { color:var(--err); font-weight:600; }
+    ul { list-style:none; padding:0; margin:8px 0 0; }
+    li { padding:8px 10px; border:1px solid var(--border); border-radius:8px; margin-bottom:6px; display:flex; justify-content:space-between; font-size:14px; background:#fff; }
+    .badge { padding:2px 8px; border-radius:999px; font-size:12px; font-weight:700; }
+    .badge.ok { background:#dcfce7; color:var(--ok); }
+    .badge.err { background:#fee2e2; color:var(--err); }
+    #statusMsg { padding:10px 12px; border-radius:8px; background:#f1f5f9; font-size:14px; margin-bottom:10px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <h2>Patroli Satpam</h2>
+      <a class="link-btn" href="monitoring.html">Monitoring Pimpinan</a>
+    </div>
+
+    <div id="loginBox" class="card">
+      <h3 style="margin-top:0;">Login Shift</h3>
+      <input id="guardName" type="text" placeholder="Nama lengkap satpam" autocomplete="name" />
+      <label style="display:flex;gap:8px;align-items:flex-start;margin-bottom:12px;font-size:14px;">
+        <input id="confirmDuty" type="checkbox" style="margin-top:3px;" />
+        <span><strong>Peringatan:</strong> Apakah Anda benar-benar bertugas pada shift ini?</span>
+      </label>
+      <button class="primary" onclick="loginGuard()">Masuk Shift</button>
+    </div>
+
+    <div id="appBox" class="card" style="display:none;">
+      <div id="metaInfo" class="meta"></div>
+      <div class="row">
+        <button onclick="enableAlarm()">Aktifkan Suara</button>
+        <button onclick="logoutGuard()">Logout Shift</button>
+      </div>
+      <div id="reader" style="width:100%;margin-bottom:10px;border-radius:10px;overflow:hidden;"></div>
+      <div id="statusMsg">Siap memindai QR/Barcode titik check point...</div>
+      <strong>Status 8 Titik (Sesi Aktif):</strong>
+      <ul id="pointList"></ul>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'https://kdkrrsgduucehlulannp.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_JQbFrqeS5TidqZtpSDj12g_DT-WP302';
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const CHECKPOINTS = [
+      'Kantin','Genset','Parkir Motor','PST',
+      'Lantai 1','Lantai 2','Lantai 3','Lantai 4'
+    ];
+    const SESSION_KEY = 'satpam_session_v1';
+    let audioCtx = null, lockScan = false, qrScanner = null;
+
+    function getShiftContext(now = new Date()) {
+      const h = now.getHours();
+      const shift = (h >= 8 && h < 20) ? 'PAGI' : 'MALAM';
+      const workDate = new Date(now);
+      if (h < 8) workDate.setDate(workDate.getDate() - 1);
+      const ymd = workDate.toISOString().slice(0, 10);
+      const sessionNo = (shift === 'PAGI') ? (h < 13 ? 1 : 2) : (h >= 20 || h < 1 ? 1 : 2);
+      return { ymd, shift, sessionNo };
+    }
+
+    function beep(freq = 880, ms = 250) {
+      if (!audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.frequency.value = freq;
+      gain.gain.value = 0.15;
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.start(); setTimeout(() => osc.stop(), ms);
+    }
+
+    function enableAlarm() {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      beep(740, 180);
+      setStatus('Suara pengingat aktif selama aplikasi terbuka.', true);
+    }
+
+    function setStatus(msg, isOk) {
+      const el = document.getElementById('statusMsg');
+      el.className = isOk ? 'ok' : 'err';
+      el.textContent = msg;
+    }
+
+    function loginGuard() {
+      const name = document.getElementById('guardName').value.trim();
+      const ok = document.getElementById('confirmDuty').checked;
+      if (!name || !ok) return alert('Isi nama lengkap dan centang konfirmasi bertugas.');
+      const ctx = getShiftContext();
+      localStorage.setItem(SESSION_KEY, JSON.stringify({
+        name, shift: ctx.shift, workDate: ctx.ymd, doneCodes: []
+      }));
+      renderApp();
+    }
+
+    function logoutGuard() {
+      localStorage.removeItem(SESSION_KEY);
+      location.reload();
+    }
+
+    function checkAutoLogout() {
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return;
+      const s = JSON.parse(raw);
+      const ctx = getShiftContext();
+      if (s.shift !== ctx.shift || s.workDate !== ctx.ymd) {
+        localStorage.removeItem(SESSION_KEY);
+        alert('Shift telah berakhir. Silakan login ulang.');
+        location.reload();
+      }
+      const now = new Date();
+      if (now.getMinutes() === 0 && [11, 14, 23, 2].includes(now.getHours())) {
+        beep(980, 450);
+      }
+    }
+
+    function renderList(doneCodes = []) {
+      const ul = document.getElementById('pointList');
+      ul.innerHTML = CHECKPOINTS.map((name, i) => {
+        const code = i + 1;
+        const done = doneCodes.includes(code);
+        return `<li><span>CP0${code} &bull; ${name}</span><span class="badge ${done ? 'ok' : 'err'}">${done ? 'HIJAU' : 'MERAH'}</span></li>`;
+      }).join('');
+    }
+
+    async function syncDoneCodes(ctx) {
+      const { data, error } = await sb
+        .from('v_monitoring_patroli')
+        .select('scanned_codes,guard_1,guard_2,is_single_guard,is_double_shift_flag')
+        .eq('work_date', ctx.ymd)
+        .eq('shift_type', ctx.shift)
+        .eq('session_no', ctx.sessionNo)
+        .maybeSingle();
+
+      if (error || !data) return;
+      const codes = data.scanned_codes || [];
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (raw) {
+        const s = JSON.parse(raw);
+        s.doneCodes = codes;
+        localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+      }
+      renderList(codes);
+    }
+
+    async function onScanSuccess(decodedText) {
+      if (lockScan) return;
+      lockScan = true;
+      try {
+        const m = /^(CP0[1-8]):([a-f0-9]{64})$/i.exec(decodedText.trim());
+        if (!m) {
+          beep(300, 350);
+          setStatus('QR/Barcode tidak valid atau bukan milik sistem.', false);
+          return;
+        }
+
+        const raw = localStorage.getItem(SESSION_KEY);
+        if (!raw) return;
+        const s = JSON.parse(raw);
+        const ctx = getShiftContext();
+
+        const { data, error } = await sb.rpc('record_patrol_scan', {
+          p_code_label: m[1].toUpperCase(),
+          p_token_hash: m[2].toLowerCase(),
+          p_guard_name: s.name,
+          p_work_date: ctx.ymd,
+          p_shift_type: ctx.shift,
+          p_session_no: ctx.sessionNo,
+          p_is_late: false
+        });
+
+        if (error) {
+          beep(300, 350);
+          setStatus('Gagal kirim ke server: ' + error.message, false);
+          return;
+        }
+
+        beep(data.ok ? 1040 : 320, data.ok ? 180 : 380);
+        setStatus(data.message, !!data.ok);
+        await syncDoneCodes(ctx);
+      } finally {
+        setTimeout(() => { lockScan = false; }, 1500);
+      }
+    }
+
+    async function renderApp() {
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return;
+      const s = JSON.parse(raw);
+      const ctx = getShiftContext();
+
+      document.getElementById('loginBox').style.display = 'none';
+      document.getElementById('appBox').style.display = 'block';
+      document.getElementById('metaInfo').innerHTML =
+        `<strong>Petugas:</strong> ${s.name} &bull; <strong>Shift:</strong> ${ctx.shift} (${ctx.ymd}) &bull; <strong>Sesi ${ctx.sessionNo}</strong>`;
+
+      renderList(s.doneCodes || []);
+      await syncDoneCodes(ctx);
+
+      if (!qrScanner) {
+        qrScanner = new Html5Qrcode('reader');
+        qrScanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 240 }, onScanSuccess)
+          .catch(err => setStatus('Kamera tidak bisa dibuka: ' + err, false));
+      }
+    }
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+    setInterval(checkAutoLogout, 30000);
+    renderApp();
+  </script>
+</body>
+</html>
