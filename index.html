@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>Patroli Satpam - Scan Check Point</title>
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#0f172a" />
+  <script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <style>
+    :root {
+      --bg:#0b1120; --card:#111827; --card2:#1e293b; --text:#f8fafc; --muted:#94a3b8;
+      --border:#334155; --accent:#38bdf8; --ok:#22c55e; --ok-bg:rgba(34,197,94,.14);
+      --err:#ef4444; --err-bg:rgba(239,68,68,.16); --warn:#f59e0b; --warn-bg:rgba(245,158,11,.16);
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; padding:14px; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; }
+    .wrap { max-width:520px; margin:0 auto; }
+    .hdr { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px; }
+    .brand h1 { margin:0; font-size:19px; letter-spacing:.2px; }
+    .brand small { color:var(--muted); font-size:12px; }
+    .pill { padding:5px 10px; border-radius:999px; font-size:12px; font-weight:700; background:var(--card2); border:1px solid var(--border); color:var(--accent); white-space:nowrap; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:12px; }
+    input[type="text"] { width:100%; padding:12px 13px; border-radius:10px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:15px; margin-bottom:10px; }
+    button { padding:10px 13px; border-radius:10px; border:1px solid var(--border); background:var(--card2); color:var(--text); font-weight:700; font-size:13px; cursor:pointer; }
+    button.primary { background:#0284c7; border-color:#0284c7; color:#fff; width:100%; padding:12px; font-size:15px; }
+    button.danger { background:rgba(239,68,68,.15); border-color:rgba(239,68,68,.45); color:#fca5a5; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+    .meta { font-size:13px; color:var(--muted); line-height:1.5; margin-bottom:10px; }
+    .prog-wrap { background:var(--bg); border:1px solid var(--border); border-radius:999px; height:12px; overflow:hidden; margin:8px 0 12px; }
+    .prog-bar { height:100%; width:0%; background:linear-gradient(90deg,#0284c7,#22c55e); transition:width .3s ease; }
+    .scanner-box { position:relative; border-radius:12px; overflow:hidden; border:2px solid var(--border); background:#000; margin-bottom:10px; }
+    .alert { padding:12px 13px; border-radius:12px; font-size:14px; font-weight:600; margin-bottom:10px; border:1px solid transparent; }
+    .alert.info { background:var(--card2); border-color:var(--border); color:#e2e8f0; }
+    .alert.ok { background:var(--ok-bg); border-color:rgba(34,197,94,.45); color:#86efac; }
+    .alert.warn { background:var(--warn-bg); border-color:rgba(245,158,11,.55); color:#fde68a; }
+    .alert.err { background:var(--err-bg); border-color:rgba(239,68,68,.55); color:#fca5a5; }
+    .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+    .cp { padding:10px; border-radius:10px; border:1px solid var(--err); background:var(--err-bg); display:flex; flex-direction:column; gap:2px; }
+    .cp.done { border-color:var(--ok); background:var(--ok-bg); }
+    .cp .code { font-size:12px; font-weight:800; opacity:.85; }
+    .cp .name { font-size:14px; font-weight:700; }
+    .cp .st { font-size:11px; font-weight:700; }
+    .shift-banner { display:none; padding:10px 12px; border-radius:10px; background:var(--warn-bg); border:1px solid var(--warn); color:#fde68a; font-size:13px; font-weight:600; margin-bottom:10px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <div class="brand">
+        <h1>PATROLI SATPAM</h1>
+        <small>Aplikasi Scan Check Point (Khusus Petugas)</small>
+      </div>
+      <div id="shiftPill" class="pill">SHIFT --</div>
+    </div>
+
+    <div id="shiftBanner" class="shift-banner"></div>
+
+    <div id="loginBox" class="card">
+      <h3 style="margin:0 0 10px;">Login Shift Petugas</h3>
+      <input id="guardName" type="text" placeholder="Nama lengkap petugas" autocomplete="name" />
+      <label style="display:flex;gap:8px;align-items:flex-start;margin-bottom:12px;font-size:13px;color:#cbd5e1;">
+        <input id="confirmDuty" type="checkbox" style="margin-top:3px;" />
+        <span><strong>Peringatan:</strong> Saya menyatakan benar-benar bertugas pada shift ini dan akan memindai QR langsung di titik lokasi.</span>
+      </label>
+      <button class="primary" onclick="loginGuard()">Masuk Shift</button>
+    </div>
+
+    <div id="appBox" class="card" style="display:none;">
+      <div id="metaInfo" class="meta"></div>
+      <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;">
+        <span>Progress Sesi</span>
+        <span id="progText">0 / 8 Titik</span>
+      </div>
+      <div class="prog-wrap"><div id="progBar" class="prog-bar"></div></div>
+
+      <div class="row">
+        <button id="soundBtn" onclick="toggleSound()">Suara: OFF</button>
+        <button onclick="syncDoneCodes(getShiftContext(), true)">Refresh Status</button>
+        <button class="danger" onclick="logoutGuard()">Logout Shift</button>
+      </div>
+
+      <div class="scanner-box">
+        <div id="reader" style="width:100%;"></div>
+      </div>
+
+      <div id="statusMsg" class="alert info">Arahkan kamera ke QR/Barcode check point (CP01–CP08).</div>
+
+      <div style="font-size:13px;font-weight:700;margin-bottom:8px;color:#cbd5e1;">Status 8 Titik Wajib</div>
+      <div id="pointGrid" class="grid"></div>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'https://kdkrrsgduucehlulannp.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_JQbFrqeS5TidqZtpSDj12g_DT-WP302';
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const CHECKPOINTS = [
+      'Kantin','Genset','Parkir Motor','PST',
+      'Lantai 1','Lantai 2','Lantai 3','Lantai 4'
+    ];
+    const SESSION_KEY = 'satpam_guard_session_v2';
+    let audioCtx = null, soundEnabled = false, lockScan = false, qrScanner = null;
+
+    function getShiftContext(now = new Date()) {
+      const h = now.getHours();
+      const shift = (h >= 8 && h < 20) ? 'PAGI' : 'MALAM';
+      const workDate = new Date(now);
+      if (h < 8) workDate.setDate(workDate.getDate() - 1);
+      const ymd = workDate.toISOString().slice(0, 10);
+      const sessionNo = (shift === 'PAGI') ? (h < 13 ? 1 : 2) : (h >= 20 || h < 1 ? 1 : 2);
+      return { ymd, shift, sessionNo };
+    }
+
+    function updateShiftPill() {
+      const ctx = getShiftContext();
+      document.getElementById('shiftPill').textContent = `${ctx.shift} • SESI ${ctx.sessionNo}`;
+      const now = new Date();
+      const banner = document.getElementById('shiftBanner');
+      const h = now.getHours(), m = now.getMinutes();
+      if ((h === 7 && m >= 45) || (h === 19 && m >= 45)) {
+        banner.style.display = 'block';
+        banner.textContent = 'PERINGATAN: Kurang dari 15 menit menuju pergantian shift. Sesi akan otomatis logout.';
+      } else if (m === 0 && [11, 14, 23, 2].includes(h)) {
+        banner.style.display = 'block';
+        banner.textContent = `WAKTU SESI PATROLI (${String(h).padStart(2,'0')}:00). Segera lakukan pemindaian 8 titik.`;
+      } else {
+        banner.style.display = 'none';
+      }
+    }
+
+    function tone(freq, ms, type = 'sine') {
+      if (!soundEnabled || !audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.value = freq;
+      gain.gain.value = 0.16;
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.start(); setTimeout(() => osc.stop(), ms);
+    }
+
+    function playSuccess() { tone(1040, 160, 'sine'); }
+    function playWarn() {
+      tone(340, 140, 'sawtooth');
+      setTimeout(() => tone(260, 180, 'sawtooth'), 170);
+      if (navigator.vibrate) navigator.vibrate([120, 80, 120]);
+    }
+
+    function toggleSound() {
+      if (!soundEnabled) {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        soundEnabled = true;
+        tone(780, 160);
+        document.getElementById('soundBtn').textContent = 'Suara: ON';
+        setStatus('Suara pengingat & alarm warning aktif.', 'info');
+      } else {
+        soundEnabled = false;
+        document.getElementById('soundBtn').textContent = 'Suara: OFF';
+        setStatus('Suara pengingat dimatikan.', 'info');
+      }
+    }
+
+    function setStatus(msg, level = 'info') {
+      const el = document.getElementById('statusMsg');
+      el.className = `alert ${level}`;
+      el.textContent = msg;
+    }
+
+    function loginGuard() {
+      const name = document.getElementById('guardName').value.trim();
+      const ok = document.getElementById('confirmDuty').checked;
+      if (!name || !ok) {
+        playWarn();
+        return setStatus('WARNING: Isi nama lengkap dan centang konfirmasi bertugas.', 'warn');
+      }
+      const ctx = getShiftContext();
+      localStorage.setItem(SESSION_KEY, JSON.stringify({
+        name, shift: ctx.shift, workDate: ctx.ymd, doneCodes: []
+      }));
+      renderApp();
+    }
+
+    function logoutGuard() {
+      localStorage.removeItem(SESSION_KEY);
+      location.reload();
+    }
+
+    function checkAutoLogout() {
+      updateShiftPill();
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return;
+      const s = JSON.parse(raw);
+      const ctx = getShiftContext();
+      if (s.shift !== ctx.shift || s.workDate !== ctx.ymd) {
+        localStorage.removeItem(SESSION_KEY);
+        alert('Shift telah berakhir. Sesi otomatis di-logout.');
+        location.reload();
+      }
+      const now = new Date();
+      if (now.getMinutes() === 0 && [11, 14, 23, 2].includes(now.getHours())) {
+        tone(980, 450, 'triangle');
+        if (navigator.vibrate) navigator.vibrate([250, 120, 250]);
+      }
+    }
+
+    function renderGrid(doneCodes = []) {
+      const count = doneCodes.length;
+      document.getElementById('progText').textContent = `${count} / 8 Titik`;
+      document.getElementById('progBar').style.width = `${(count / 8) * 100}%`;
+
+      const el = document.getElementById('pointGrid');
+      el.innerHTML = CHECKPOINTS.map((name, i) => {
+        const code = i + 1;
+        const done = doneCodes.includes(code);
+        return `<div class="cp ${done ? 'done' : ''}">
+          <span class="code">CP0${code}</span>
+          <span class="name">${name}</span>
+          <span class="st">${done ? 'TERCATAT (HIJAU)' : 'BELUM SCAN'}</span>
+        </div>`;
+      }).join('');
+    }
+
+    async function syncDoneCodes(ctx, notify = false) {
+      const { data, error } = await sb
+        .from('v_monitoring_patroli')
+        .select('scanned_codes,is_locked')
+        .eq('work_date', ctx.ymd)
+        .eq('shift_type', ctx.shift)
+        .eq('session_no', ctx.sessionNo)
+        .maybeSingle();
+
+      if (error) {
+        if (notify) setStatus('Gagal sinkronisasi status: ' + error.message, 'err');
+        return;
+      }
+      const codes = (data && data.scanned_codes) ? data.scanned_codes : [];
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (raw) {
+        const s = JSON.parse(raw);
+        s.doneCodes = codes;
+        localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+      }
+      renderGrid(codes);
+      if (notify) setStatus('Status sesi berhasil disinkronkan.', 'info');
+    }
+
+    async function onScanSuccess(decodedText) {
+      if (lockScan) return;
+      lockScan = true;
+      try {
+        const m = /^(CP0[1-8]):([a-f0-9]{64})$/i.exec(decodedText.trim());
+        if (!m) {
+          playWarn();
+          setStatus('WARNING: QR/Barcode tidak valid atau bukan milik titik patroli resmi.', 'err');
+          return;
+        }
+        const raw = localStorage.getItem(SESSION_KEY);
+        if (!raw) return;
+        const s = JSON.parse(raw);
+        const ctx = getShiftContext();
+
+        const { data, error } = await sb.rpc('record_patrol_scan', {
+          p_code_label: m[1].toUpperCase(),
+          p_token_hash: m[2].toLowerCase(),
+          p_guard_name: s.name,
+          p_work_date: ctx.ymd,
+          p_shift_type: ctx.shift,
+          p_session_no: ctx.sessionNo,
+          p_is_late: false
+        });
+
+        if (error) {
+          playWarn();
+          setStatus('ERROR SERVER: ' + error.message, 'err');
+          return;
+        }
+
+        if (data.ok) {
+          playSuccess();
+          setStatus(data.message, 'ok');
+        } else {
+          playWarn();
+          const lvl = data.code === 'DUPLICATE_SCAN' ? 'warn' : 'err';
+          setStatus(data.message, lvl);
+        }
+        await syncDoneCodes(ctx, false);
+      } finally {
+        setTimeout(() => { lockScan = false; }, 1500);
+      }
+    }
+
+    async function renderApp() {
+      updateShiftPill();
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return;
+      const s = JSON.parse(raw);
+      const ctx = getShiftContext();
+
+      document.getElementById('loginBox').style.display = 'none';
+      document.getElementById('appBox').style.display = 'block';
+      document.getElementById('metaInfo').innerHTML =
+        `<strong>Petugas:</strong> ${s.name} &bull; <strong>Tanggal:</strong> ${ctx.ymd} &bull; <strong>Shift:</strong> ${ctx.shift} (Sesi ${ctx.sessionNo})`;
+
+      renderGrid(s.doneCodes || []);
+      await syncDoneCodes(ctx, false);
+
+      if (!qrScanner) {
+        qrScanner = new Html5Qrcode('reader');
+        qrScanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 240 }, onScanSuccess)
+          .catch(err => {
+            playWarn();
+            setStatus('WARNING KAMERA: ' + err, 'err');
+          });
+      }
+    }
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+    setInterval(checkAutoLogout, 30000);
+    renderApp();
+  </script>
+</body>
+</html>
